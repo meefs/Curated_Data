@@ -1,17 +1,58 @@
 library(rvest)
 library(tidyverse)
+library(xml2)
+library(chromote)
 
 # Define the target URL
 #   The date might have a dash, or maybe not. The day may have a leading zero, or maybe not.
 # url <- "https://www.houstonhealth.org/services/pollen-mold/houston-pollen-mold-count-thursday-october-292026"
-url_base <- "https://www.houstonhealth.org/services/pollen-mold/houston-pollen-mold-count-"
-url1 <- paste0(url_base, tolower(format(Sys.Date(), "%A-%B-%e%Y")))
-url2 <- paste0(url_base, tolower(format(Sys.Date(), "%A-%B-%e-%Y")))
-url3 <- paste0(url_base, tolower(format(Sys.Date(), "%A-%B-%d%Y")))
-url4 <- paste0(url_base, tolower(format(Sys.Date(), "%A-%B-%d-%Y")))
 
-# # url1 <- paste0(url_base, "monday-november-92026")
-# url2 <- paste0(url_base, "monday-november-9-2026")
+url_base <- "https://www.houstonhealth.org/services/pollen-mold/"
+
+#   Scrape the top page for the newest url to the daily report
+
+b <- ChromoteSession$new()
+# 
+b$parent$is_alive()
+
+# Navigate and wait for page load
+b$go_to(url_base)
+Sys.sleep(2)
+
+# Wait up to ~10 seconds for document to finish loading
+for (i in seq_len(20)) {
+  ready <- b$Runtime$evaluate("document.readyState")$result$value
+  if (identical(ready, "complete")) break
+  Sys.sleep(0.5)
+}
+
+# Extra pause for client-side content if needed
+Sys.sleep(2)
+
+outer_html <- b$Runtime$evaluate("document.documentElement.outerHTML")$result$value
+rendered_html <- read_html(outer_html)
+
+b$close()
+
+latest_report_url <- rendered_html |>
+  html_elements("a") |>
+  (\(nodes) {
+    tibble(
+      link_text = str_squish(html_text2(nodes)),
+      href = as.character(html_attr(nodes, "href"))
+    )
+  })() |>
+  filter(
+    !is.na(href),
+    str_detect(str_to_lower(href), "houston-pollen-mold-count")
+  ) |>
+  mutate(full_url = xml2::url_absolute(href, url_base)) |>
+  slice(1) |>
+  pull(full_url)
+
+latest_report_url
+
+#####################
 
 savepath <- "/home/ajackson/Dropbox/Rprojects/Curated_Data_Files/PollenAndMold/raw/"
 
@@ -20,34 +61,23 @@ savepath <- "/home/ajackson/Dropbox/Rprojects/Curated_Data_Files/PollenAndMold/r
 rate <- rate_backoff(pause_base = 1, max_times = 3)
 safe_read_html <- safely(insistently(read_html, rate = rate))
 
-attempt_1 = map(url1, safe_read_html)
-result_1  = map(attempt_1, "result")
-error_1   = map(attempt_1, "error")
+attempts <- map(latest_report_url, safe_read_html)
+result_1 <- map(attempts, "result")
+error_1  <- map(attempts, "error")
 
-html_content = if_else(
-  map_lgl(result_1, is.null),
-  map(url2, safe_read_html) %>% map("result"),
-  result_1
-)
+# Keep only successful xml_document results
+valid_docs <- compact(result_1)
 
-html_content = if_else(
-  map_lgl(result_1, is.null),
-  map(url3, safe_read_html) %>% map("result"),
-  result_1
-)
-
-html_content = if_else(
-  map_lgl(result_1, is.null),
-  map(url4, safe_read_html) %>% map("result"),
-  result_1
-)
-####################################
-
-# Read the HTML page
-# html_content <- read_html(url)
-
-# Get all webpage text as a single string to parse with regex
-page_text <- html_content[[1]] %>% html_text()
+if (length(valid_docs) == 0) {
+  message("No valid HTML fetched. Error message:")
+  print(error_1[[1]]$message)
+} else {
+  doc <- valid_docs[[1]]
+  # Extract text safely from actual nodes only
+  page_text <- doc |>
+    html_elements("body") |>
+    html_text2()
+}
 
 #   Summaries
 
@@ -75,7 +105,7 @@ summary_table <- bind_rows(tree_summary, weed_summary, grass_summary, mold_summa
 
 
 # 1. Scrape the detailed list items (contains the raw breakdown strings)
-raw_list_items <- html_content[[1]] %>% 
+raw_list_items <- valid_docs[[1]] %>% 
   html_nodes("li") %>% 
   html_text(trim = TRUE)
 
@@ -116,7 +146,6 @@ summary_table |>
   print(n=Inf)
 
 saveRDS(summary_table, paste0(savepath, "Summary_", today(), ".rds"))
-# saveRDS(summary_table, paste0(savepath, "Summary_2026-11-09.rds"))
 
 # Print out the structured table of non-zero counts
 pollen_data %>% 
@@ -124,4 +153,4 @@ pollen_data %>%
   print(n = Inf)
 
 saveRDS(pollen_data, paste0(savepath, "Details_", today(), ".rds"))
-# saveRDS(pollen_data, paste0(savepath, "Details_2026-11-09.rds"))
+
