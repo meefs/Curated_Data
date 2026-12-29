@@ -1,0 +1,44 @@
+---
+title: "Get Fire Outline Waller and Grimes county"
+author: "Alan Jackson"
+format: html
+---
+
+##    Read in the fire perimeter for the 2011 Dyer Mill  and Riley Road fires
+
+https://data-nifc.opendata.arcgis.com/datasets/historic-perimeters-2011/explore?location=30.284682%2C-95.936380%2C12
+
+```{r}
+#| echo: false
+#| warning: false
+
+library(sf)
+library(dplyr)
+
+path <- "/home/ajackson/Dropbox/Rprojects/Curated_Data_Files/Camp_Allen/Historic_Geomac_Perimeters_2011_-8609354315491680740/"
+
+```
+
+##    Read the file, plot, and save
+
+```{r}
+#| echo: false
+#| warning: false
+
+perims <- st_read(paste0(path, "US_HIST_FIRE_PERIM_2011_DD83.shp"))
+
+# Check the exact column name used for incident names in that export
+names(perims)
+
+target_fires <- perims |>
+  filter(if_any(where(is.character), ~ grepl("RILEY|DYER|TRI.?COUNTY", .x, ignore.case = TRUE)))
+
+plot(target_fires)
+
+saveRDS(target_fires, paste0(path, "Dyer_and_Riley_Fires.rds"))
+
+```
+
+
+
+
